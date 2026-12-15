@@ -2,6 +2,9 @@
 
 Advent of Code from your terminal. Fetch inputs, read puzzles, submit answers.
 
+Zero dependencies: a 450 KB binary built from std alone. It uses the `curl` already on
+your system (Linux, macOS, Windows 10+) for HTTPS.
+
 ```
 cargo install --git https://github.com/jeebuscrossaint/aocli-rs
 ```

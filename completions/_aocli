@@ -1,0 +1,41 @@
+#compdef aocli
+# aocli completions for zsh
+
+_aocli() {
+    local -a cmds
+    cmds=(
+        'fetch:Print a puzzle input'
+        'view:Read a puzzle'
+        'submit:Submit an answer'
+        'stars:Show your stars'
+        'open:Open a puzzle in the browser'
+        'login:Save your session cookie'
+        'logout:Delete the saved session cookie'
+        'status:Who you are logged in as'
+        'completions:Print a completion script'
+        'help:Help for a command'
+    )
+    _arguments -C \
+        '(-y --year)'{-y,--year}'[Event year]:year:' \
+        '(-d --day)'{-d,--day}'[Puzzle day]:day:' \
+        '--session[Session cookie to use]:cookie:' \
+        '--no-color[Turn off colors]' \
+        '(-f --force)'{-f,--force}'[Force]' \
+        '(-o --output)'{-o,--output}'[Write to a file]:file:_files' \
+        '--no-pager[No pager]' \
+        '(-p --part)'{-p,--part}'[Part]:part:(1 2)' \
+        '(-h --help)'{-h,--help}'[Show help]' \
+        '(-V --version)'{-V,--version}'[Show version]' \
+        '1:command:->cmd' \
+        '*::arg:->args'
+    case $state in
+        cmd) _describe command cmds ;;
+        args)
+            case $words[1] in
+                completions) _values shell bash zsh fish ;;
+                help) _describe command cmds ;;
+            esac ;;
+    esac
+}
+
+_aocli "$@"

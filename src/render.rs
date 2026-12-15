@@ -1,6 +1,6 @@
 //! Render Advent of Code puzzle pages as readable terminal text.
 
-use scraper::{ElementRef, Html, Node, Selector};
+use crate::html::{self, Element, Node};
 
 /// How to render: whether to emit ANSI colors, and the wrap width in columns.
 pub struct Style {
@@ -108,8 +108,7 @@ impl Ctx {
 
 /// Render the <article class="day-desc"> elements of an AoC puzzle page to terminal text.
 pub fn render_puzzle(html: &str, style: &Style) -> String {
-    let doc = Html::parse_document(html);
-    let sel = Selector::parse("article.day-desc").expect("valid selector");
+    let doc = html::parse(html);
     let width = style.width.max(20);
     let mut ctx = Ctx {
         color: style.color,
@@ -120,13 +119,12 @@ pub fn render_puzzle(html: &str, style: &Style) -> String {
     };
 
     let mut articles = Vec::new();
-    for art in doc.select(&sel) {
+    for art in doc.find_all(|e| e.is("article") && e.has_class("day-desc")) {
         let mut blocks: Vec<String> = Vec::new();
-        for child in art.children() {
-            match child.value() {
-                Node::Element(_) => {
-                    let el = ElementRef::wrap(child).expect("element node");
-                    let block = match el.value().name() {
+        for child in &art.children {
+            match child {
+                Node::Element(el) => {
+                    let block = match el.tag.as_str() {
                         "h2" => heading(el, &mut ctx),
                         "pre" => pre(el, &mut ctx),
                         "ul" | "ol" => list(el, 0, width, &mut ctx),
@@ -142,7 +140,7 @@ pub fn render_puzzle(html: &str, style: &Style) -> String {
                     ctx.text(t, &mut s);
                     blocks.push(wrap(&s, width, "", ""));
                 }
-                _ => {}
+                Node::Text(_) => {}
             }
         }
         articles.push(blocks.join("\n\n"));
@@ -168,7 +166,7 @@ pub fn render_puzzle(html: &str, style: &Style) -> String {
     out
 }
 
-fn heading(el: ElementRef, ctx: &mut Ctx) -> String {
+fn heading(el: &Element, ctx: &mut Ctx) -> String {
     ctx.start_block();
     let mut s = String::new();
     let st = Sty { bold: true, fg: Some(YELLOW), ..Sty::default() };
@@ -178,7 +176,7 @@ fn heading(el: ElementRef, ctx: &mut Ctx) -> String {
     s
 }
 
-fn paragraph(el: ElementRef, width: usize, ctx: &mut Ctx) -> String {
+fn paragraph(el: &Element, width: usize, ctx: &mut Ctx) -> String {
     ctx.start_block();
     let mut s = String::new();
     inline(el, ctx, &mut s, false);
@@ -190,19 +188,18 @@ fn paragraph(el: ElementRef, width: usize, ctx: &mut Ctx) -> String {
 
 /// Walk inline content, applying styles. With `skip_lists`, nested ul/ol are left
 /// out so list items can render them as their own indented lines.
-fn inline(el: ElementRef, ctx: &mut Ctx, out: &mut String, skip_lists: bool) {
-    for child in el.children() {
-        match child.value() {
+fn inline(el: &Element, ctx: &mut Ctx, out: &mut String, skip_lists: bool) {
+    for child in &el.children {
+        match child {
             Node::Text(t) => ctx.text(t, out),
             Node::Element(e) => {
-                let name = e.name();
+                let name = e.tag.as_str();
                 if skip_lists && (name == "ul" || name == "ol") {
                     continue;
                 }
-                let child_el = ElementRef::wrap(child).expect("element node");
                 let top = ctx.top();
                 let new = match name {
-                    "em" if e.classes().any(|c| c == "star") => Some(Sty {
+                    "em" if e.has_class("star") => Some(Sty {
                         bold: true,
                         fg: Some(YELLOW),
                         ..top
@@ -225,18 +222,17 @@ fn inline(el: ElementRef, ctx: &mut Ctx, out: &mut String, skip_lists: bool) {
                 match new {
                     Some(s) => {
                         ctx.push(s, out);
-                        inline(child_el, ctx, out, skip_lists);
+                        inline(e, ctx, out, skip_lists);
                         ctx.pop(out);
                     }
-                    None => inline(child_el, ctx, out, skip_lists),
+                    None => inline(e, ctx, out, skip_lists),
                 }
             }
-            _ => {}
         }
     }
 }
 
-fn pre(el: ElementRef, ctx: &mut Ctx) -> String {
+fn pre(el: &Element, ctx: &mut Ctx) -> String {
     let base = Sty { fg: Some(CYAN), ..Sty::default() };
     let saved = std::mem::replace(&mut ctx.stack, vec![Sty::default()]);
     let mut raw = String::new();
@@ -278,47 +274,41 @@ fn is_code_tail(s: &str) -> bool {
     true
 }
 
-fn pre_walk(el: ElementRef, ctx: &mut Ctx, out: &mut String) {
-    for child in el.children() {
-        match child.value() {
+fn pre_walk(el: &Element, ctx: &mut Ctx, out: &mut String) {
+    for child in &el.children {
+        match child {
             Node::Text(t) => out.push_str(t),
             Node::Element(e) => {
-                let child_el = ElementRef::wrap(child).expect("element node");
                 if let Some(t) = e.attr("title") {
                     ctx.titles.push(t.to_string());
                 }
-                if e.name() == "em" {
+                if e.is("em") {
                     let s = Sty { bold: true, fg: Some(CYAN), ..ctx.top() };
                     ctx.push(s, out);
-                    pre_walk(child_el, ctx, out);
+                    pre_walk(e, ctx, out);
                     ctx.pop(out);
                 } else {
-                    pre_walk(child_el, ctx, out);
+                    pre_walk(e, ctx, out);
                 }
             }
-            _ => {}
         }
     }
 }
 
-fn list(el: ElementRef, depth: usize, width: usize, ctx: &mut Ctx) -> String {
+fn list(el: &Element, depth: usize, width: usize, ctx: &mut Ctx) -> String {
     let pad = "  ".repeat(depth);
     let first = format!("{pad}  • ");
     let rest = format!("{pad}    ");
     let mut lines: Vec<String> = Vec::new();
-    for li in el.children().filter_map(ElementRef::wrap) {
-        if li.value().name() != "li" {
-            continue;
-        }
+    for li in el.elements().filter(|e| e.is("li")) {
         ctx.start_block();
         let mut s = String::new();
         inline(li, ctx, &mut s, true);
         if ctx.any_text {
             lines.push(wrap(&s, width, &first, &rest));
         }
-        for sub in li.children().filter_map(ElementRef::wrap) {
-            let n = sub.value().name();
-            if n == "ul" || n == "ol" {
+        for sub in li.elements() {
+            if sub.is("ul") || sub.is("ol") {
                 let nested = list(sub, depth + 1, width, ctx);
                 if !nested.is_empty() {
                     lines.push(nested);
@@ -329,13 +319,55 @@ fn list(el: ElementRef, depth: usize, width: usize, ctx: &mut Ctx) -> String {
     lines.join("\n")
 }
 
+/// Columns a string takes on screen: characters, not counting ANSI escapes.
+fn visible_width(s: &str) -> usize {
+    let mut n = 0;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // CSI: ESC [ params final-byte (0x40..=0x7e).
+            if chars.next() == Some('[') {
+                for c2 in chars.by_ref() {
+                    if ('\x40'..='\x7e').contains(&c2) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Greedy word wrap to `width` columns. Escape codes take no width, and a
+/// word longer than the line goes on a line of its own, unbroken.
 fn wrap(s: &str, width: usize, initial: &str, subsequent: &str) -> String {
-    let opts = textwrap::Options::new(width)
-        .initial_indent(initial)
-        .subsequent_indent(subsequent)
-        .break_words(false)
-        .word_splitter(textwrap::WordSplitter::NoHyphenation);
-    textwrap::fill(s, opts)
+    let mut out = String::new();
+    let mut line = String::from(initial);
+    let mut line_width = visible_width(initial);
+    let mut indent_width = line_width;
+    let mut has_word = false;
+    for word in s.split_whitespace() {
+        let w = visible_width(word);
+        if has_word && line_width + 1 + w > width {
+            out.push_str(line.trim_end());
+            out.push('\n');
+            line = String::from(subsequent);
+            indent_width = visible_width(subsequent);
+            line_width = indent_width;
+            has_word = false;
+        }
+        if has_word {
+            line.push(' ');
+            line_width += 1;
+        }
+        line.push_str(word);
+        line_width += w;
+        has_word = has_word || w > 0 || line_width > indent_width;
+    }
+    out.push_str(line.trim_end());
+    out
 }
 
 #[cfg(test)]
@@ -428,10 +460,13 @@ mod tests {
     }
 
     #[test]
-    fn textwrap_ignores_ansi() {
+    fn wrap_ignores_ansi_and_keeps_long_words() {
         let s = "\x1b[1mhello\x1b[0m world";
-        let opts = textwrap::Options::new(11);
-        assert_eq!(textwrap::fill(s, opts).lines().count(), 1);
+        assert_eq!(wrap(s, 11, "", "").lines().count(), 1);
+        assert_eq!(wrap("aa bb cc", 5, "", ""), "aa bb\ncc");
+        assert_eq!(wrap("a verylongword b", 5, "", ""), "a\nverylongword\nb");
+        assert_eq!(wrap("one two three", 9, "- ", "  "), "- one two\n  three");
+        assert_eq!(wrap("", 10, "", ""), "");
     }
 
     #[test]

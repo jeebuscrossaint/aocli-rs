@@ -1,30 +1,35 @@
 //! Everything kept on disk: the session cookie, cached inputs and puzzle
 //! pages, and the answers already tried for each puzzle.
 
-use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use crate::Result;
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn home_subdir(base: Option<PathBuf>, fallback: &str) -> PathBuf {
-    base.unwrap_or_else(|| {
-        dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(fallback)
-    })
-    .join("aocli")
+fn home() -> PathBuf {
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// `$XDG_*` if set, else `~/<fallback>` (or `%APPDATA%` / `%LOCALAPPDATA%` on Windows).
+fn base(xdg: &str, windows: &str, fallback: &str) -> PathBuf {
+    let from_env = |k: &str| env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let dir = if cfg!(windows) { from_env(windows) } else { from_env(xdg) };
+    dir.unwrap_or_else(|| home().join(fallback)).join("aocli")
 }
 
 pub fn config_dir() -> PathBuf {
-    home_subdir(dirs::config_dir(), ".config")
+    base("XDG_CONFIG_HOME", "APPDATA", ".config")
 }
 
 pub fn cache_dir() -> PathBuf {
-    home_subdir(dirs::cache_dir(), ".cache")
+    base("XDG_CACHE_HOME", "LOCALAPPDATA", ".cache")
 }
 
 fn data_dir() -> PathBuf {
-    home_subdir(dirs::data_dir(), ".local/share")
+    base("XDG_DATA_HOME", "LOCALAPPDATA", ".local/share")
 }
 
 pub fn session_file() -> PathBuf {
@@ -52,14 +57,12 @@ pub fn find_session(flag: Option<&str>) -> Option<(String, SessionSource)> {
     if let Some(s) = flag.map(clean_session).filter(|s| !s.is_empty()) {
         return Some((s, SessionSource::Flag));
     }
-    let mut candidates = vec![session_file()];
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join(".adventofcode.session"));
-    }
-    candidates.into_iter().find_map(|path| {
-        let s = clean_session(&fs::read_to_string(&path).ok()?);
-        (!s.is_empty()).then_some((s, SessionSource::File(path)))
-    })
+    [session_file(), home().join(".adventofcode.session")]
+        .into_iter()
+        .find_map(|path| {
+            let s = clean_session(&fs::read_to_string(&path).ok()?);
+            (!s.is_empty()).then_some((s, SessionSource::File(path)))
+        })
 }
 
 pub fn save_session(session: &str) -> Result<PathBuf> {
@@ -75,9 +78,9 @@ pub fn save_session(session: &str) -> Result<PathBuf> {
 
 pub fn write(path: &Path, contents: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        fs::create_dir_all(dir).map_err(|e| err!("creating {}: {e}", dir.display()))?;
     }
-    fs::write(path, contents).with_context(|| format!("writing {}", path.display()))
+    fs::write(path, contents).map_err(|e| err!("writing {}: {e}", path.display()))
 }
 
 pub fn read(path: &Path) -> Option<String> {
@@ -85,10 +88,9 @@ pub fn read(path: &Path) -> Option<String> {
 }
 
 /// What we know about one part of a puzzle from earlier submissions.
-#[derive(Default, Serialize, Deserialize, Clone, Debug)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct PartState {
     pub correct: Option<String>,
-    #[serde(default)]
     pub wrong: Vec<String>,
     /// Smallest answer the site called too high.
     pub too_high: Option<i128>,
@@ -96,24 +98,66 @@ pub struct PartState {
     pub too_low: Option<i128>,
 }
 
-#[derive(Default, Serialize, Deserialize, Debug)]
+#[derive(Default, Debug, PartialEq)]
 pub struct DayState {
     pub parts: [PartState; 2],
 }
 
 fn state_path(year: i32, day: u32) -> PathBuf {
-    data_dir().join(year.to_string()).join(format!("{day:02}.json"))
+    data_dir().join(year.to_string()).join(format!("{day:02}.txt"))
 }
 
 impl DayState {
     pub fn load(year: i32, day: u32) -> Self {
-        read(&state_path(year, day))
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        read(&state_path(year, day)).map(|s| Self::decode(&s)).unwrap_or_default()
     }
 
     pub fn save(&self, year: i32, day: u32) -> Result<()> {
-        write(&state_path(year, day), &serde_json::to_string_pretty(self)?)
+        write(&state_path(year, day), &self.encode())
+    }
+
+    /// One fact per line: `<part> <correct|wrong|high|low> <value>`.
+    fn encode(&self) -> String {
+        let mut out = String::new();
+        for (i, p) in self.parts.iter().enumerate() {
+            let n = i + 1;
+            if let Some(c) = &p.correct {
+                out += &format!("{n} correct {c}\n");
+            }
+            for w in &p.wrong {
+                out += &format!("{n} wrong {w}\n");
+            }
+            if let Some(h) = p.too_high {
+                out += &format!("{n} high {h}\n");
+            }
+            if let Some(l) = p.too_low {
+                out += &format!("{n} low {l}\n");
+            }
+        }
+        out
+    }
+
+    fn decode(text: &str) -> Self {
+        let mut state = Self::default();
+        for line in text.lines() {
+            let mut it = line.splitn(3, ' ');
+            let (Some(part), Some(key), Some(value)) = (it.next(), it.next(), it.next()) else {
+                continue;
+            };
+            let p = match part {
+                "1" => &mut state.parts[0],
+                "2" => &mut state.parts[1],
+                _ => continue,
+            };
+            match key {
+                "correct" => p.correct = Some(value.to_string()),
+                "wrong" => p.wrong.push(value.to_string()),
+                "high" => p.too_high = value.parse().ok(),
+                "low" => p.too_low = value.parse().ok(),
+                _ => {}
+            }
+        }
+        state
     }
 
     /// Record the answers shown on the puzzle page ("Your puzzle answer was").
@@ -172,6 +216,15 @@ mod tests {
         assert!(p.known_wrong("50").is_none());
         p.record_wrong("80", true, false);
         assert!(p.known_wrong("90").is_some());
+    }
+
+    #[test]
+    fn state_round_trip() {
+        let mut s = DayState::default();
+        s.parts[0].correct = Some("123".into());
+        s.parts[1].record_wrong("9 9", false, false);
+        s.parts[1].record_wrong("-40", true, false);
+        assert_eq!(DayState::decode(&s.encode()), s);
     }
 
     #[test]
