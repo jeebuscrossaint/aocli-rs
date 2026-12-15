@@ -351,6 +351,14 @@ fn submit(client: &Client, year: i32, day: u32, part: Option<u8>, answer: &str, 
             }
         }
     };
+    if part == 2 && state.parts[0].correct.is_none() {
+        puzzle_page(client, year, day, true)?;
+        state = DayState::load(year, day);
+        if state.parts[0].correct.is_none() {
+            println!("{} part 2 unlocks after you solve part 1. Not sending.", red("✗"));
+            return Ok(ExitCode::FAILURE);
+        }
+    }
     let idx = usize::from(part - 1);
     let known = &state.parts[idx];
 

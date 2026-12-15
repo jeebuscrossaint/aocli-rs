@@ -118,7 +118,7 @@ pub fn page_user(html: &str) -> Option<(String, String)> {
         .select(&sel(".star-count"))
         .next()
         .map(text_of)
-        .unwrap_or_default();
+        .unwrap_or_else(|| "0*".into());
     let name = user
         .children()
         .filter_map(|c| c.value().as_text().map(|t| t.trim().to_string()))
