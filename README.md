@@ -26,8 +26,10 @@ against the site and saved to `~/.config/aocli/session` (mode 600).
 aocli fetch > input.txt     # today's input (cached after the first download)
 aocli view                  # read today's puzzle, with a pager when it's long
 aocli submit 1234           # submit to the next unsolved part
-aocli submit 2 1234         # or say which part
+aocli submit p2 1234        # or say which part
+aocli submit d1 p2 1234     # and which day (also: 1 2 1234)
 cargo run | aocli submit    # submit the last line your solution prints
+cargo run | aocli submit d1 p2  # same, for day 1 part 2
 aocli stars                 # your calendar
 aocli open                  # open the puzzle in your browser
 aocli status                # who you're logged in as

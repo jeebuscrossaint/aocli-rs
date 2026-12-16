@@ -70,7 +70,8 @@ Examples:
   aocli fetch > input.txt     Today's input
   aocli view 5 -y 2023        Read 2023 day 5
   aocli submit 1234           Submit for the next unsolved part
-  aocli submit 2 1234         Submit for part 2
+  aocli submit p2 1234        Submit for part 2
+  aocli submit d1 p2 1234     Submit for day 1, part 2
   cargo run | aocli submit    Submit the last line your solution prints
   aocli stars -y 2024         Your 2024 calendar
 ";
@@ -92,11 +93,17 @@ Read a puzzle in the terminal, with your answers if you solved it.
       --no-pager  Print straight to the terminal
 ",
         "submit" => "\
-Usage: aocli submit [part] <answer> [-d day] [-y year]
-       <command> | aocli submit [-p part]
+Usage: aocli submit [day] [part] <answer>
+       <command> | aocli submit [day] [part]
 
-Submit an answer. With no part, sends to the next unsolved part.
-With no answer, reads stdin and sends the last non-empty line.
+  aocli submit 1234            Next unsolved part
+  aocli submit p2 1234         Part 2
+  aocli submit d1 p2 1234      Day 1, part 2 (or: 1 2 1234, day1 part2 1234)
+  ./sol | aocli submit d1      Day 1, answer from the last line printed
+
+Day and part go before the answer, as `d1`/`day1` and `p2`/`part2`, or
+as plain numbers when an answer follows. With no part, sends to the next
+unsolved part. With no answer, reads stdin and sends the last non-empty line.
 Answers already known to be wrong are not sent: repeats, and numbers
 past one the site called too high or too low.
   -p, --part <1|2>  Part to submit
@@ -345,7 +352,10 @@ fn run(args: Args) -> Result<ExitCode> {
     // A day given as the first positional, else -d.
     let pos_day = || -> Result<Option<u32>> {
         match args.positional.first() {
-            Some(d) => Ok(Some(number("day", d)?)),
+            Some(d) => match tag(d) {
+                Some((Some(day), None)) => Ok(Some(day)),
+                _ => Ok(Some(number("day", d)?)),
+            },
             None => Ok(args.day),
         }
     };
@@ -379,9 +389,8 @@ fn run(args: Args) -> Result<ExitCode> {
             view(&client, year, day, args.force, args.no_pager)?;
         }
         "submit" => {
-            too_many(2)?;
-            let (part, answer) = submit_args(&args.positional, args.part)?;
-            let (year, day) = pick(&cmd, args.year, args.day)?;
+            let (day, part, answer) = submit_args(&args.positional, args.day, args.part)?;
+            let (year, day) = pick(&cmd, args.year, day)?;
             return submit(&client, year, day, part, &answer, args.force);
         }
         "stars" => {
@@ -440,7 +449,7 @@ fn pick(cmd: &str, year: Option<i32>, day: Option<u32>) -> Result<(i32, u32)> {
             let Some((day, why)) = found else {
                 let max = date::max_day(year);
                 let how = if cmd == "submit" {
-                    "`aocli submit -d 3 1234`".to_string()
+                    "`aocli submit d3 1234`".to_string()
                 } else {
                     format!("`aocli {cmd} 3`")
                 };
@@ -543,37 +552,92 @@ fn page(text: &str, no_pager: bool) -> Result<()> {
     Ok(())
 }
 
-fn submit_args(positional: &[String], part_flag: Option<u8>) -> Result<(Option<u8>, String)> {
-    let (part, answer) = match positional {
-        [part, answer] => {
-            let p = match part.as_str() {
-                "1" => 1,
-                "2" => 2,
-                _ => bail!("part must be 1 or 2, got {part:?}"),
-            };
-            if part_flag.is_some_and(|f| f != p) {
-                bail!("part given twice with different values");
+/// What `submit` should send: `(day, part, answer)`. `d1`/`day1` and
+/// `p2`/`part2` can go anywhere; plain numbers before the answer read as
+/// `[day] [part]`, so `1 2 1234` is day 1, part 2.
+fn submit_args(
+    positional: &[String],
+    day_flag: Option<u32>,
+    part_flag: Option<u8>,
+) -> Result<(Option<u32>, Option<u8>, String)> {
+    let (mut day, mut part) = (day_flag, part_flag.map(u32::from));
+    let mut rest = Vec::new();
+    for p in positional {
+        match tag(p) {
+            Some((d, n)) => {
+                if let Some(d) = d {
+                    merge(&mut day, d, "day")?;
+                }
+                if let Some(n) = n {
+                    merge(&mut part, n, "part")?;
+                }
             }
-            (Some(p), answer.clone())
+            None => rest.push(p),
         }
-        [answer] => (part_flag, answer.clone()),
-        _ => {
+    }
+    let answer = match rest.as_slice() {
+        [d, p, answer] => {
+            merge(&mut day, number("day", d)?, "day")?;
+            merge(&mut part, number("part", p)?, "part")?;
+            answer.to_string()
+        }
+        [p, answer] => {
+            merge(&mut part, number("part", p)?, "part")?;
+            answer.to_string()
+        }
+        [answer] => answer.to_string(),
+        [] => {
             if std::io::stdin().is_terminal() {
                 bail!("give an answer: `aocli submit 1234`, or pipe your solution into `aocli submit`");
             }
             let mut buf = String::new();
             std::io::stdin().read_to_string(&mut buf)?;
             match buf.lines().map(str::trim).filter(|l| !l.is_empty()).last() {
-                Some(l) => (part_flag, l.to_string()),
+                Some(l) => l.to_string(),
                 None => bail!("nothing came in on stdin to submit"),
             }
         }
+        _ => bail!("too many arguments for `submit`. See `aocli submit -h`"),
+    };
+    let part = match part {
+        None => None,
+        Some(n @ (1 | 2)) => Some(n as u8),
+        Some(n) => bail!("part must be 1 or 2, got {n}"),
     };
     let answer = answer.trim().to_string();
     if answer.is_empty() {
         bail!("the answer is empty");
     }
-    Ok((part, answer))
+    Ok((day, part, answer))
+}
+
+/// Set `slot`, unless it already holds a different value.
+fn merge(slot: &mut Option<u32>, value: u32, what: &str) -> Result<()> {
+    match *slot {
+        Some(v) if v != value => bail!("{what} given twice: {v} and {value}"),
+        _ => *slot = Some(value),
+    }
+    Ok(())
+}
+
+/// A day and/or part written as a word: `d1`, `day1`, `p2`, `part2`, `d1p2`.
+/// Lowercase only, so answers made of capital letters are never mistaken for one.
+fn tag(s: &str) -> Option<(Option<u32>, Option<u32>)> {
+    let (d, p) = match s.find('p') {
+        Some(i) => (&s[..i], Some(&s[i..])),
+        None => (s, None),
+    };
+    let after = |s: &str, prefixes: [&str; 2]| -> Option<u32> {
+        let rest = prefixes.iter().find_map(|p| s.strip_prefix(p))?;
+        let ok = (1..=2).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_digit());
+        ok.then(|| rest.parse().ok()).flatten()
+    };
+    let day = if d.is_empty() { None } else { Some(after(d, ["day", "d"])?) };
+    let part = match p {
+        Some(p) => Some(after(p, ["part", "p"])?),
+        None => None,
+    };
+    (day.is_some() || part.is_some()).then_some((day, part))
 }
 
 fn submit(client: &Client, year: i32, day: u32, part: Option<u8>, answer: &str, force: bool) -> Result<ExitCode> {
@@ -862,9 +926,21 @@ mod tests {
     #[test]
     fn submit_arg_shapes() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(submit_args(&s(&["2", "99"]), None).unwrap(), (Some(2), "99".into()));
-        assert_eq!(submit_args(&s(&["99"]), Some(1)).unwrap(), (Some(1), "99".into()));
-        assert!(submit_args(&s(&["3", "99"]), None).is_err());
-        assert!(submit_args(&s(&["1", "99"]), Some(2)).is_err());
+        let ok = |v: &[&str], d, p| submit_args(&s(v), d, p).unwrap();
+        assert_eq!(ok(&["99"], None, None), (None, None, "99".into()));
+        assert_eq!(ok(&["2", "99"], None, None), (None, Some(2), "99".into()));
+        assert_eq!(ok(&["99"], None, Some(1)), (None, Some(1), "99".into()));
+        assert_eq!(ok(&["1", "2", "99"], None, None), (Some(1), Some(2), "99".into()));
+        assert_eq!(ok(&["d1", "p2", "99"], None, None), (Some(1), Some(2), "99".into()));
+        assert_eq!(ok(&["99", "part2", "day12"], None, None), (Some(12), Some(2), "99".into()));
+        assert_eq!(ok(&["d1p2", "99"], None, None), (Some(1), Some(2), "99".into()));
+        assert_eq!(ok(&["p2", "99"], Some(4), None), (Some(4), Some(2), "99".into()));
+        assert_eq!(ok(&["D1"], None, None), (None, None, "D1".into()));
+        assert_eq!(ok(&["day"], None, None), (None, None, "day".into()));
+        assert!(submit_args(&s(&["3", "99"]), None, None).is_err());
+        assert!(submit_args(&s(&["p3", "99"]), None, None).is_err());
+        assert!(submit_args(&s(&["1", "99"]), None, Some(2)).is_err());
+        assert!(submit_args(&s(&["d1", "99"]), Some(2), None).is_err());
+        assert!(submit_args(&s(&["1", "2", "3", "99"]), None, None).is_err());
     }
 }
