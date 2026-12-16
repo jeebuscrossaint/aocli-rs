@@ -80,6 +80,17 @@ pub fn resolve_year(year: Option<i32>) -> Result<i32> {
     Ok(year)
 }
 
+/// Today's puzzle, if `year` (default: the latest event) has one today.
+pub fn today(year: Option<i32>) -> Option<(i32, u32)> {
+    today_at(now(), year)
+}
+
+fn today_at(now: Moment, year: Option<i32>) -> Option<(i32, u32)> {
+    let year = year.unwrap_or_else(|| latest_year(now));
+    let (y, m, d) = now.ymd();
+    (y == year && m == 12 && d <= max_day(year)).then_some((year, d))
+}
+
 /// Work out which puzzle the user means, and check it exists and is unlocked.
 pub fn resolve(year: Option<i32>, day: Option<u32>) -> Result<(i32, u32)> {
     resolve_at(now(), year, day)
@@ -93,17 +104,10 @@ fn resolve_at(now: Moment, year: Option<i32>, day: Option<u32>) -> Result<(i32, 
     let max = max_day(year);
     let day = match day {
         Some(d) => d,
-        None => {
-            let (y, m, today) = now.ymd();
-            if y == year && m == 12 && today <= max {
-                today
-            } else {
-                bail!(
-                    "no puzzle today, so pass a day: `aocli view 3` or `aocli view 3 -y {year}` \
-                     ({year} has days 1-{max})"
-                );
-            }
-        }
+        None => match today_at(now, Some(year)) {
+            Some((_, d)) => d,
+            None => bail!("no puzzle today ({year} has days 1-{max}), so pass a day"),
+        },
     };
     if day == 0 || day > max {
         bail!("{year} has days 1-{max}, not day {day}");

@@ -35,6 +35,9 @@ aocli status                # who you're logged in as
 
 Pick another puzzle with a day and `-y`: `aocli view 5 -y 2023`, `aocli fetch 12 -y 2025 -o input.txt`.
 With no day it uses today during December, on the puzzle clock (US Eastern).
+When there is no puzzle today, it guesses the day from the folder you are in
+(`day05/`), the newest file there with a day in its name (`day05.rs`, `d5.py`,
+`dayone.go`, `dayuno.cc`), or the last puzzle you used, and says which it picked.
 Events from 2025 on have 12 days.
 
 ## It won't waste your guesses

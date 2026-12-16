@@ -76,6 +76,25 @@ pub fn save_session(session: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+fn last_path() -> PathBuf {
+    data_dir().join("last")
+}
+
+/// The puzzle a command last worked on, as `(year, day)`.
+pub fn last_puzzle() -> Option<(i32, u32)> {
+    let text = read(&last_path())?;
+    let (y, d) = text.trim().split_once(' ')?;
+    Some((y.parse().ok()?, d.parse().ok()?))
+}
+
+/// Remember the puzzle a command worked on. Best effort: a failure here
+/// should never stop the command itself.
+pub fn save_last(year: i32, day: u32) {
+    if last_puzzle() != Some((year, day)) {
+        let _ = write(&last_path(), &format!("{year} {day}\n"));
+    }
+}
+
 pub fn write(path: &Path, contents: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| err!("creating {}: {e}", dir.display()))?;

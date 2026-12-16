@@ -12,6 +12,7 @@ macro_rules! bail {
 
 mod aoc;
 mod date;
+mod guess;
 mod html;
 mod parse;
 mod render;
@@ -57,7 +58,8 @@ Commands:
 
 Options:
   -y, --year <YEAR>    Event year (default: the current or latest event)
-  -d, --day <DAY>      Puzzle day (default: today, during the event)
+  -d, --day <DAY>      Puzzle day (default: today; after the event, guessed
+                       from your folder or the last puzzle you used)
       --session <S>    Session cookie to use [env: AOC_SESSION]
       --no-color       Turn off colors (NO_COLOR works too)
   -h, --help           Help, also per command: aocli submit -h
@@ -357,7 +359,7 @@ fn run(args: Args) -> Result<ExitCode> {
     match cmd.as_str() {
         "fetch" => {
             too_many(1)?;
-            let (year, day) = date::resolve(args.year, pos_day()?)?;
+            let (year, day) = pick(&cmd, args.year, pos_day()?)?;
             let input = fetch_input(&client, year, day, args.force)?;
             match &args.output {
                 Some(path) => {
@@ -373,13 +375,13 @@ fn run(args: Args) -> Result<ExitCode> {
         }
         "view" => {
             too_many(1)?;
-            let (year, day) = date::resolve(args.year, pos_day()?)?;
+            let (year, day) = pick(&cmd, args.year, pos_day()?)?;
             view(&client, year, day, args.force, args.no_pager)?;
         }
         "submit" => {
             too_many(2)?;
-            let (year, day) = date::resolve(args.year, args.day)?;
             let (part, answer) = submit_args(&args.positional, args.part)?;
+            let (year, day) = pick(&cmd, args.year, args.day)?;
             return submit(&client, year, day, part, &answer, args.force);
         }
         "stars" => {
@@ -388,15 +390,11 @@ fn run(args: Args) -> Result<ExitCode> {
         }
         "open" => {
             too_many(1)?;
-            let url = match pos_day()? {
-                Some(d) => {
-                    let (year, day) = date::resolve(args.year, Some(d))?;
-                    aoc::url(year, Some(day))
-                }
-                None => match date::resolve(args.year, None) {
-                    Ok((year, day)) => aoc::url(year, Some(day)),
-                    Err(_) => aoc::url(date::resolve_year(args.year)?, None),
-                },
+            let day = pos_day()?;
+            let url = match pick(&cmd, args.year, day) {
+                Ok((year, day)) => aoc::url(year, Some(day)),
+                Err(e) if day.is_some() => return Err(e),
+                Err(_) => aoc::url(date::resolve_year(args.year)?, None),
             };
             println!("Opening {url}");
             open_browser(&url)?;
@@ -425,6 +423,35 @@ fn run(args: Args) -> Result<ExitCode> {
         other => bail!("unknown command {other:?}. See `aocli --help`"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Which puzzle a command means: the day given, else today's puzzle, else a
+/// guess from the folder you are in or the last puzzle you used.
+fn pick(cmd: &str, year: Option<i32>, day: Option<u32>) -> Result<(i32, u32)> {
+    let picked = match day.or_else(|| date::today(year).map(|(_, d)| d)) {
+        Some(d) => date::resolve(year, Some(d))?,
+        None => {
+            let year = year.unwrap_or_else(|| date::latest_year(date::now()));
+            // Fails with the right message for a year with no event yet.
+            date::resolve(Some(year), Some(1))?;
+            let found = guess::candidates(year)
+                .into_iter()
+                .find(|&(d, _)| date::resolve(Some(year), Some(d)).is_ok());
+            let Some((day, why)) = found else {
+                let max = date::max_day(year);
+                let how = if cmd == "submit" {
+                    "`aocli submit -d 3 1234`".to_string()
+                } else {
+                    format!("`aocli {cmd} 3`")
+                };
+                bail!("no puzzle today ({year} has days 1-{max}), so pass a day: {how}");
+            };
+            eprintln!("{}", dim(format!("Using {year} day {day} ({why}). Pass -d to pick another.")));
+            (year, day)
+        }
+    };
+    store::save_last(picked.0, picked.1);
+    Ok(picked)
 }
 
 fn fetch_input(client: &Client, year: i32, day: u32, force: bool) -> Result<String> {
